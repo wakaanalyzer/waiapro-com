@@ -1,0 +1,313 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+
+/**
+ * Combined single-file WakaAI Pro demo
+ * - Inlines: ai-engine, hooks (useDerivWebSocket, useMarketIntelligence), and all components.
+ * - Simulates ticks when no real WebSocket endpoint is configured.
+ *
+ * Drop this file into your Vite + React + TypeScript project (src/App.tsx).
+ */
+
+/* -------------------------
+   ai-engine (core logic)
+   ------------------------- */
+
+function computeVolatility(ticks: number[]): number {
+  if (ticks.length === 0) return 0
+  const mean = ticks.reduce((a, b) => a + b, 0) / ticks.length
+  const variance = ticks.reduce((a, b) => a + (b - mean) ** 2, 0) / ticks.length
+  return Math.sqrt(variance)
+}
+
+function predictNextDigit(history: number[]): { nextDigit: number; confidence: number } {
+  // Very small naive model as placeholder:
+  if (history.length === 0) return { nextDigit: 0, confidence: 0.01 }
+  // Use frequency of last digits in history
+  const counts = new Array(10).fill(0)
+  for (const v of history) {
+    const d = Math.abs(Math.floor(v)) % 10
+    counts[d]++
+  }
+  const maxCount = Math.max(...counts)
+  const nextDigit = counts.indexOf(maxCount)
+  const confidence = Math.min(0.99, maxCount / Math.max(1, history.length))
+  return { nextDigit, confidence }
+}
+
+/* -------------------------
+   useDerivWebSocket (hook)
+   ------------------------- */
+
+/**
+ * onTick gets called with a numeric tick value.
+ * If you set `options.url` to a real Deriv websocket URL, the hook will attempt to connect.
+ * When no URL is provided, the hook uses a local simulator (useful for dev/demo).
+ */
+function useDerivWebSocket(onTick: (tick: number) => void, options?: { url?: string; simulate?: boolean }) {
+  const wsRef = useRef<WebSocket | null>(null)
+  const simRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const url = options?.url
+    const shouldSimulate = options?.simulate ?? !url
+
+    if (url) {
+      try {
+        const ws = new WebSocket(url)
+        wsRef.current = ws
+        ws.addEventListener('open', () => {
+          console.info('Deriv WS connected (attempt)')
+          // TODO: send authorize/subscribe messages if required by the API
+        })
+        ws.addEventListener('message', (evt) => {
+          try {
+            const payload = JSON.parse(evt.data)
+            // Adjust parsing for real Deriv tick payload shape
+            const tick = Number(payload?.tick ?? payload?.price ?? 0)
+            if (!Number.isNaN(tick)) onTick(tick)
+          } catch (e) {
+            // ignore parse errors
+          }
+        })
+        ws.addEventListener('error', (e) => {
+          console.warn('WS error, falling back to simulator', e)
+        })
+      } catch (e) {
+        console.warn('WS construction failed, falling back to simulator', e)
+      }
+    }
+
+    if (shouldSimulate) {
+      // Simulator: emits a pseudo price that slightly random-walks
+      let price = 1000 + Math.random() * 100
+      simRef.current = window.setInterval(() => {
+        const delta = (Math.random() - 0.5) * 2 // -1..1
+        price = Math.max(1, price + delta)
+        onTick(Number(price.toFixed(2)))
+      }, 400)
+    }
+
+    return () => {
+      if (wsRef.current) {
+        try {
+          wsRef.current.close()
+        } catch {}
+        wsRef.current = null
+      }
+      if (simRef.current) {
+        clearInterval(simRef.current)
+        simRef.current = null
+      }
+    }
+  }, [onTick, options?.url, options?.simulate])
+}
+
+/* -------------------------
+   useMarketIntelligence (hook)
+   ------------------------- */
+
+function useMarketIntelligence(initialWindow = 100) {
+  const [ticks, setTicks] = useState<number[]>([])
+  const [windowSize, setWindowSize] = useState<number>(initialWindow)
+
+  const pushTick = (tick: number) => {
+    setTicks((prev) => {
+      const next = [...prev, tick].slice(-windowSize)
+      return next
+    })
+  }
+
+  useEffect(() => {
+    // If window size shrinks, trim ticks to new window
+    setTicks((prev) => prev.slice(-windowSize))
+  }, [windowSize])
+
+  const volatility = useMemo(() => computeVolatility(ticks), [ticks])
+  const prediction = useMemo(() => predictNextDigit(ticks), [ticks])
+
+  const distribution = useMemo(() => {
+    const counts = new Array(10).fill(0)
+    for (const v of ticks) {
+      counts[Math.abs(Math.floor(v)) % 10]++
+    }
+    return counts.map((c) => (ticks.length ? c / ticks.length : 0))
+  }, [ticks])
+
+  return { ticks, pushTick, volatility, prediction, windowSize, setWindowSize, distribution }
+}
+
+/* -------------------------
+   Components (inlined)
+   ------------------------- */
+
+function TopNavigation() {
+  return (
+    <header style={{ padding: 12, display: 'flex', justifyContent: 'space-between', background: '#07143a', color: '#e6eef8' }}>
+      <div style={{ fontWeight: 700 }}>WakaAI Pro</div>
+      <div>Balance: -- • Market: --</div>
+    </header>
+  )
+}
+
+function BottomNavigation() {
+  return (
+    <nav style={{ position: 'fixed', bottom: 12, left: '50%', transform: 'translateX(-50%)', background: '#0b1220', padding: 8, borderRadius: 12, color: '#e6eef8' }}>
+      <button>Dashboard</button>
+      <button style={{ marginLeft: 12 }}>Analysis</button>
+      <button style={{ marginLeft: 12 }}>DTrader</button>
+      <button style={{ marginLeft: 12 }}>Signals</button>
+      <button style={{ marginLeft: 12 }}>Bots</button>
+    </nav>
+  )
+}
+
+function FloatingAIAssistant() {
+  return (
+    <div style={{
+      position: 'fixed',
+      right: 20,
+      bottom: 80,
+      width: 64,
+      height: 64,
+      borderRadius: 32,
+      background: 'linear-gradient(135deg,#7c3aed,#a78bfa)',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxShadow: '0 8px 24px rgba(124,58,237,0.35)',
+      color: 'white',
+      fontWeight: 700
+    }}>
+      AI
+    </div>
+  )
+}
+
+function MarketHeaderCard({ latestPrice, volatility }: { latestPrice?: number; volatility: number }) {
+  return (
+    <section style={{ padding: 16, background: '#081029', borderRadius: 12, color: '#e6eef8' }}>
+      <div style={{ fontSize: 20, fontWeight: 700 }}>BTCUSD</div>
+      <div style={{ marginTop: 6 }}>
+        Price: {latestPrice?.toFixed(2) ?? '--'} • Volatility: {volatility.toFixed(3)}
+      </div>
+    </section>
+  )
+}
+
+function TickWindowSelector({ windowSize, setWindowSize }: { windowSize: number; setWindowSize: (n: number) => void }) {
+  const options = [50, 100, 500, 1000, 5000]
+  return (
+    <div style={{ padding: 12, background: '#071230', borderRadius: 8, color: '#e6eef8' }}>
+      <div>Tick Window</div>
+      <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
+        {options.map((o) => (
+          <button
+            key={o}
+            onClick={() => setWindowSize(o)}
+            style={{
+              padding: '6px 10px',
+              borderRadius: 6,
+              background: o === windowSize ? '#7c3aed' : '#0b1220',
+              color: o === windowSize ? 'white' : '#cbd5e1',
+              border: 'none',
+              cursor: 'pointer'
+            }}
+          >
+            {o}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function DigitDistribution({ distribution }: { distribution: number[] }) {
+  return (
+    <div style={{ padding: 12, background: '#071230', borderRadius: 8, minWidth: 320, color: '#e6eef8' }}>
+      <div>Digit Distribution</div>
+      <div style={{ marginTop: 12, display: 'flex', gap: 6, alignItems: 'end', height: 80 }}>
+        {distribution.map((p, i) => (
+          <div key={i} title={`${(p * 100).toFixed(1)}%`} style={{ width: 22, height: `${Math.max(6, p * 80)}px`, background: '#6ee7b7', borderRadius: 4, display: 'flex', alignItems: 'flex-end', justifyContent: 'center', color: '#06121a', fontWeight: 700 }}>
+            <small style={{ fontSize: 10, paddingBottom: 2 }}>{i}</small>
+          </div>
+        ))}
+      </div>
+      <div style={{ marginTop: 8, opacity: 0.9 }}>
+        Showing relative frequencies for last ticks
+      </div>
+    </div>
+  )
+}
+
+function SignalGenerator({ prediction }: { prediction: { nextDigit: number; confidence: number } }) {
+  // Very naive mapping to Buy/Sell signals for demo:
+  const buyScore = (10 - prediction.nextDigit) / 10
+  const sellScore = prediction.nextDigit / 10
+  const suggested = buyScore > sellScore ? 'BUY' : buyScore < sellScore ? 'SELL' : 'HOLD'
+
+  return (
+    <div style={{ padding: 12, background: '#071230', borderRadius: 8, color: '#e6eef8' }}>
+      <div style={{ fontWeight: 700 }}>AI Signals</div>
+      <div style={{ marginTop: 8 }}>
+        Suggested: <strong style={{ color: suggested === 'BUY' ? '#10b981' : suggested === 'SELL' ? '#ef4444' : '#f59e0b' }}>{suggested}</strong>
+      </div>
+      <div style={{ marginTop: 6 }}>
+        Next Digit: {prediction.nextDigit} • Confidence: {(prediction.confidence * 100).toFixed(1)}%
+      </div>
+      <div style={{ marginTop: 6 }}>
+        Buy Score: {buyScore.toFixed(2)} • Sell Score: {sellScore.toFixed(2)}
+      </div>
+    </div>
+  )
+}
+
+/* -------------------------
+   App (wires everything up)
+   ------------------------- */
+
+export default function App() {
+  const { ticks, pushTick, volatility, prediction, windowSize, setWindowSize, distribution } = useMarketIntelligence(100)
+
+  // Connect deriv websocket (or simulator) and push ticks into intelligence hook
+  useDerivWebSocket((tick) => {
+    pushTick(tick)
+  }, { simulate: true /* set to false and supply url to connect real WS */ })
+
+  const latestPrice = ticks.length ? ticks[ticks.length - 1] : undefined
+
+  return (
+    <div style={{ minHeight: '100vh', background: '#0f172a', color: '#e6eef8', fontFamily: 'Inter, system-ui, sans-serif' }}>
+      <TopNavigation />
+      <main style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
+        <MarketHeaderCard latestPrice={latestPrice} volatility={volatility} />
+        <div style={{ marginTop: 20, display: 'flex', gap: 16, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+          <div style={{ flex: '0 0 260px' }}>
+            <TickWindowSelector windowSize={windowSize} setWindowSize={setWindowSize} />
+            <div style={{ height: 12 }} />
+            <SignalGenerator prediction={prediction} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <DigitDistribution distribution={distribution} />
+            <div style={{ marginTop: 12, padding: 12, background: '#071230', borderRadius: 8 }}>
+              <div style={{ fontWeight: 700 }}>Recent ticks (last {windowSize})</div>
+              <div style={{ marginTop: 8, display: 'flex', gap: 8, overflowX: 'auto', paddingTop: 6 }}>
+                {ticks.length === 0 ? (
+                  <div style={{ color: '#94a3b8' }}>No ticks yet</div>
+                ) : (
+                  ticks.slice().reverse().map((t, i) => (
+                    <div key={i} style={{ padding: '6px 8px', background: '#0b1220', borderRadius: 6, minWidth: 72, textAlign: 'center' }}>
+                      <div style={{ fontWeight: 700 }}>{t.toFixed(2)}</div>
+                      <div style={{ fontSize: 12, color: '#94a3b8' }}>{Math.abs(Math.floor(t)) % 10}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <BottomNavigation />
+      <FloatingAIAssistant />
+    </div>
+  )
+}
